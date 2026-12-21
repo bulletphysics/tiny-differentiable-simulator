@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>tds_bake: WGSL kernels against the reference</title>
+<style>body { font: 13px monospace; margin: 12px; } pre { white-space: pre-wrap; }</style>
+<pre id="out"></pre>
+<script type="module">
+// tds_bake.wgsl's check (python -m tds_bake wgsl WORLD --out DIR --check): runs the world's WGSL kernels
+// (kernels_wgsl.json) on the inputs in reference.bin, which the CUDA or CPU kernels of the same world turned
+// into the outputs there, and compares the outputs. Error of a value: |gpu - ref| / max(1, |ref|).
+// ?tol=1e-3 (the largest error that passes)
+const out = document.getElementById('out');
+const log = (s) => { out.textContent += s + '\n'; console.log(s); };
+const tol = Number(new URLSearchParams(location.search).get('tol') || 1e-3);
+const result = { ok: false, functions: {} };
+try {
+  if (!navigator.gpu) throw new Error('no WebGPU in this browser');
+  const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+  if (!adapter) throw new Error('no WebGPU adapter (on Linux, Chrome may need --enable-unsafe-webgpu)');
+  const want = ['maxStorageBuffersPerShaderStage', 'maxStorageBufferBindingSize', 'maxBufferSize',
+                'maxComputeWorkgroupsPerDimension'];
+  const requiredLimits = {};
+  for (const k of want) requiredLimits[k] = adapter.limits[k];
+  const device = await adapter.requestDevice({ requiredLimits });
+  const meta = await (await fetch('kernels_wgsl.json')).json();
+  const ref = await (await fetch('reference.json')).json();
+  const bin = await (await fetch('reference.bin')).arrayBuffer();
+  const N = ref.num_worlds;
+  const info = adapter.info || {};
+  log(`${meta.name}: ${N} worlds, reference ${ref.backend} (${ref.device}), WebGPU ${info.vendor || ''} ` +
+      `${info.architecture || ''} ${info.description || ''}`);
+  const view = (a) => new Float32Array(bin, a.offset, a.dim * N);
+  let allOk = true;
+  for (const call of ref.functions) {
+    const f = meta.functions[call.name];
+    const t0 = performance.now();
+    const code = await (await fetch(f.file)).text();
+    const module = device.createShaderModule({ code });
+    const layout = device.createBindGroupLayout({ entries: [
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+      ...f.bindings.map((_, i) => ({ binding: i + 1, visibility: GPUShaderStage.COMPUTE,
+                                     buffer: { type: 'storage' } }))] });
+    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+    const pipelines = await Promise.all(f.entries.map((entryPoint) => device.createComputePipelineAsync(
+      { layout: pipelineLayout, compute: { module, entryPoint } })));
+    const compile = performance.now() - t0;
+    const params = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    device.queue.writeBuffer(params, 0, new Int32Array([N, N, call.iterations, 0]));
+    const inputs = Object.fromEntries(call.inputs.map((a) => [a.name, a]));
+    const buffers = {};
+    for (const name of f.bindings) {
+      const dim = name === 'scratch' ? f.scratch_dim : [...f.inputs, ...f.outputs].find((a) => a.name === name).dim;
+      const size = Math.max(4, dim * N * 4);
+      buffers[name] = device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC |
+                                            GPUBufferUsage.COPY_DST });
+      if (inputs[name]) device.queue.writeBuffer(buffers[name], 0, view(inputs[name]));
+    }
+    const group = device.createBindGroup({ layout, entries: [
+      { binding: 0, resource: { buffer: params } },
+      ...f.bindings.map((name, i) => ({ binding: i + 1, resource: { buffer: buffers[name] } }))] });
+    const enc = device.createCommandEncoder();
+    for (const p of pipelines) {
+      const pass = enc.beginComputePass();
+      pass.setPipeline(p);
+      pass.setBindGroup(0, group);
+      pass.dispatchWorkgroups(Math.ceil(N / 64));
+      pass.end();
+    }
+    const reads = {};
+    for (const a of call.outputs) {
+      reads[a.name] = device.createBuffer({ size: Math.max(4, a.dim * N * 4),
+                                            usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+      enc.copyBufferToBuffer(buffers[a.name], 0, reads[a.name], 0, Math.max(4, a.dim * N * 4));
+    }
+    const t1 = performance.now();
+    device.queue.submit([enc.finish()]);
+    await device.queue.onSubmittedWorkDone();
+    const run = performance.now() - t1;
+    const report = { compile_ms: Math.round(compile), run_ms: +run.toFixed(2), outputs: {} };
+    for (const a of call.outputs) {
+      await reads[a.name].mapAsync(GPUMapMode.READ);
+      const gpu = new Float32Array(reads[a.name].getMappedRange()).slice(0, a.dim * N);
+      reads[a.name].unmap();
+      const want = view(a);
+      let worst = 0, at = -1, over = 0, over4 = 0;
+      for (let i = 0; i < gpu.length; i++) {
+        const g = gpu[i], r = want[i];
+        let e = Math.abs(g - r) / Math.max(1, Math.abs(r));
+        if (Number.isNaN(g) || Number.isNaN(r)) e = Number.isNaN(g) && Number.isNaN(r) ? 0 : Infinity;
+        if (e > tol) over++;
+        if (e > 1e-4) over4++;
+        if (e > worst) { worst = e; at = i; }
+      }
+      const ok = over === 0;
+      allOk &&= ok;
+      const where = at < 0 ? '' : ` (row ${Math.floor(at / N)}, world ${at % N}: ${gpu[at]} vs ${want[at]})`;
+      report.outputs[a.name] = { ok, worst, over_tol: over, over_1e4: over4, values: gpu.length };
+      log(`${ok ? 'PASS' : 'FAIL'} ${call.name} -> ${a.name}[${a.dim}]: worst ${worst.toExponential(2)}${where}, ` +
+          `${over4} of ${gpu.length} over 1e-4`);
+    }
+    log(`     ${call.name}: compiled in ${report.compile_ms} ms, ran in ${report.run_ms} ms` +
+        (call.iterations > 1 ? ` (${call.iterations} iterations)` : ''));
+    result.functions[call.name] = report;
+    for (const b of [params, ...Object.values(buffers), ...Object.values(reads)]) b.destroy();
+  }
+  result.ok = allOk;
+  log(allOk ? `all outputs within ${tol}` : `some outputs differ by more than ${tol}`);
+} catch (e) {
+  result.error = String(e);
+  log('ERROR ' + e);
+}
+window.__testResult = result;
+window.__testDone = true;
+</script>

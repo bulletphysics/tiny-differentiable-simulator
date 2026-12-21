@@ -41,6 +41,7 @@ print(state[:, g1.base_position])
 - `baking.py`: generating, compiling (in parallel parts) and caching.
 - `baked.py`, `batch.py`: a baked world, the layout of its arrays
   (`BodyLayout`) and batches of worlds, with numpy and zero-copy torch views.
+- `wgsl.py`: the kernels in WGSL for WebGPU (below).
 - `render.py`: tiled or single 3D scene rendering with pytinyopengl3. With
   CUDA, the poses go to the OpenGL instance buffer on the GPU
   (CUDA-OpenGL interop, `TDS_BAKE_GL_INTEROP=0` copies them through the
@@ -54,6 +55,31 @@ the cost grows with the number of candidate contacts. List only the colliding
 links and contact spheres that a task needs, and restrict them with the
 collision filters ("with"). CUDA needs NVRTC (the CUDA toolkit or
 `pip install nvidia-cuda-nvrtc`), the CPU kernels a C++ compiler.
+
+## WebGPU: the kernels in WGSL
+
+`wgsl.py` translates the generated CUDA kernels to WGSL compute shaders, so
+that a browser (or Dawn, wgpu) runs the same batched kernels on any GPU:
+
+```bash
+python -m tds_bake wgsl g1.json --out web/g1            # kernels_*.wgsl, kernels_wgsl.json
+python -m tds_bake wgsl g1.json --out web/g1 --check    # + reference.bin, check.html
+python -m http.server -d web/g1 8000                    # open http://localhost:8000/check.html
+```
+
+Each segment of a function is an entry point (one invocation per world,
+workgroups of 64), run in order; loop functions (the split solver's `pgs`)
+iterate inside their entry point, alternating between the output and scratch
+as the CUDA kernel does. The arrays keep the (dim, N) layout, bound in the
+order of `kernels_wgsl.json` after a uniform `{num_worlds, stride,
+iterations, pad}`. The translation accepts only the subset of C++ that the
+generator writes, and stops at anything else. `--check` runs the functions on
+the CUDA (or `--reference openmp`) kernels and writes a page that runs the
+WGSL kernels on the same inputs: for the falling cube, the Go2 (split solver),
+the microduck and the Wuji hand, all outputs are within 4e-5 (relative, or
+absolute below 1) of CUDA in Chrome on an RTX 5090. The arithmetic is the
+same in the same order, but WGSL leaves fusing multiply-adds, division and
+sin/cos precision to the implementation.
 
 ## Contacts solved by another engine
 

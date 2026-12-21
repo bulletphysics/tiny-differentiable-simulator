@@ -445,7 +445,7 @@ setup(
                     'examples': []},
     packages=[x for x in find_packages('python', exclude=['examples', 'examples.*'])] +
              ['pytinydiffsim_data', 'pytinydiffsim_examples'],
-    package_data={'pytinydiffsim_data': need_files,
+    package_data={'pytinydiffsim_data': need_files, 'tds_bake': ['wgsl_check.html'],
                   'pytinydiffsim_examples': ['*.vxl', 'voxels/*.py', 'whole_body_control/*.py',
                                              'whole_body_control/*.pt', 'assets/holiday/*.gltf',
                                              'assets/holiday/sources/*']},

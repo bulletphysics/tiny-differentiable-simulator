@@ -7,6 +7,8 @@
   python -m tds_bake bench w.json --num-worlds 1024 4096
   python -m tds_bake view w.json --num-worlds 256     (needs pytinyopengl3)
   python -m tds_bake view w.json --num-worlds 4096 --mode scene
+  python -m tds_bake wgsl w.json --out DIR    the kernels in WGSL, for WebGPU
+  python -m tds_bake wgsl w.json --out DIR --check     and a check page
   python -m tds_bake list                    the baked worlds in the cache
   python -m tds_bake clean [name]            removes baked worlds
 """
@@ -101,6 +103,18 @@ def cmd_view(args):
        spacing=args.spacing, shadows=not args.no_shadows)
 
 
+def cmd_wgsl(args):
+  from . import wgsl
+  baked = _baked(args, compile=False)
+  wgsl.translate(baked, args.out)
+  if args.check:
+    wgsl.write_reference(baked, args.out, num_worlds=args.num_worlds,
+                         backend=args.reference)
+    print("check: python -m http.server -d %s 8000, then open "
+          "http://localhost:8000/check.html in a browser with WebGPU" %
+          args.out)
+
+
 def cmd_list(args):
   worlds = baking.cached_worlds()
   if not worlds:
@@ -169,6 +183,16 @@ def main(argv=None):
                  help="distance of the worlds in the scene (meters)")
   p.add_argument("--no-shadows", action="store_true",
                  help="no shadow pass, faster with many worlds")
+  p = world_command("wgsl", cmd_wgsl, "translate the kernels to WGSL for "
+                    "WebGPU", compile=False)
+  p.add_argument("--out", required=True, help="output directory")
+  p.add_argument("--check", action="store_true",
+                 help="also write reference outputs of the CUDA or CPU kernels "
+                 "and check.html, which compares the WGSL kernels with them")
+  p.add_argument("--reference", default="cuda",
+                 choices=["cuda", "openmp", "serial"],
+                 help="the kernels of the reference (default cuda)")
+  p.add_argument("--num-worlds", type=int, default=64)
   p = sub.add_parser("list", help="list the baked worlds in the cache")
   p.set_defaults(func=cmd_list)
   p = sub.add_parser("clean", help="remove baked worlds from the cache")
