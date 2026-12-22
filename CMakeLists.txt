@@ -429,13 +429,6 @@ IF(USE_TESTING)
 ENDIF()
 SUBDIRS(${CMAKE_CURRENT_LIST_DIR}/examples)
 
-OPTION(BUILD_PYTHON_PLUGIN "Set when you want to build pydiffphys (Python bindings for tiny-differentiable-simulator)" ON)
-IF(BUILD_PYTHON_PLUGIN)
-  if (Eigen3_FOUND)
-  SUBDIRS(${CMAKE_CURRENT_LIST_DIR}/python)
-  endif()
-ENDIF()
-
 OPTION(USE_OSQP "Use OSQP solver" OFF)
 IF(USE_OSQP)
     find_package(osqp)
