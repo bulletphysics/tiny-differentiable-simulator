@@ -7,7 +7,16 @@
 #include <vector>
 
 #include "ars_config.h"
+#if !defined(B3_NO_PROFILE)
+#ifdef __has_include
+#if __has_include("visualizer/opengl/utils/tiny_logging.h")
 #include "visualizer/opengl/utils/tiny_logging.h"
+#endif
+#endif
+#endif
+#ifndef B3_PROFILE
+#define B3_PROFILE(name)
+#endif
 
 /// @param[in] nb_elements : size of your for loop
 /// @param[in] functor(start, end) :
