@@ -218,6 +218,7 @@ ENDIF ()
 
 ##################################################################
 
+if(TARGET cuda_tinypathtracer)
 add_library(pytinypathtracer MODULE pytinypathtracer.cc)
 target_link_libraries(pytinypathtracer PRIVATE cuda_tinypathtracer)
 set_target_properties(pytinypathtracer PROPERTIES PREFIX "")
@@ -231,7 +232,9 @@ elseif(APPLE)
   set_target_properties(pytinypathtracer PROPERTIES LINK_FLAGS "-undefined dynamic_lookup")
 endif()
 configure_file(pytinyopengl3_nvrtc.py pytinyopengl3_nvrtc.py COPYONLY)
+endif()
 
+if(TARGET opengl_window)
 SET(pytinyopengl3_SRCS
 	pytinyopengl3.cc
 )
@@ -257,4 +260,5 @@ IF (WIN32)
 ELSEIF (APPLE)
   SET_TARGET_PROPERTIES(pytinyopengl3 PROPERTIES SUFFIX ".so" LINK_FLAGS "-undefined dynamic_lookup")
 ENDIF ()
+endif()
 

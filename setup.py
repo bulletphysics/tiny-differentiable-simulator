@@ -121,37 +121,46 @@ else:
 
 sources = ["third_party/tinyxml2/tinyxml2.cpp"]
 
-path_tracer_sources = [
-    "src/visualizer/metal/tiny_path_tracer.mm" if _platform == "darwin" else "src/visualizer/cuda/tiny_path_tracer.cpp",
-    "src/visualizer/tiny_camera.cpp",
-    "src/visualizer/tiny_obj_shapes.cpp",
-    "third_party/stb_image/stb_image.cpp",
-    "third_party/tinyobjloader/tiny_obj_loader.cc",
-]
+# Optional Bullet 4 visualizer (examples/visualizer) for pytinyopengl3 & pytinypathtracer.
+_vis_dir = os.environ.get("TDS_VISUALIZER_DIR", "")
+_vis_root = os.path.abspath(_vis_dir) if (_vis_dir and os.path.exists(os.path.join(_vis_dir, "opengl", "tiny_opengl3_app.cpp"))) else None
+_vis_tp = os.path.abspath(os.path.join(_vis_root, "..", "..", "third_party")) if _vis_root else None
+_vis_parent = os.path.abspath(os.path.join(_vis_root, "..")) if _vis_root else None
 
-pytinyopengl3_sources = ["python/pytinyopengl3.cc",\
-"src/visualizer/opengl/tiny_font_stash.cpp",\
-"src/visualizer/opengl/tiny_fonts.cpp",\
-"src/visualizer/opengl/tiny_gl_instancing_renderer.cpp",\
-"src/visualizer/opengl/tiny_gl_primitive_renderer.cpp",\
-"src/visualizer/opengl/tiny_gl_render_to_texture.cpp",\
-"src/visualizer/opengl/tiny_glfw_opengl_window.cpp",\
-"src/visualizer/opengl/tiny_wayland_opengl_window.cpp",\
-"src/visualizer/opengl/tiny_load_shader.cpp",\
-"src/visualizer/opengl/tiny_open_sans.cpp",\
-"src/visualizer/opengl/tiny_opengl_fontstashcallbacks.cpp",\
-"src/visualizer/opengl/tiny_opengl3_app.cpp",\
-"src/visualizer/opengl/tiny_path_tracer_gl.cpp",\
-"src/visualizer/opengl/tiny_path_tracer_panel.cpp",\
-"third_party/dear_imgui/imgui.cpp",\
-"third_party/dear_imgui/imgui_draw.cpp",\
-"third_party/dear_imgui/imgui_widgets.cpp",\
-"third_party/dear_imgui/opengl3/imgui_impl_opengl3.cpp",\
-"src/visualizer/opengl/utils/tiny_logging.cpp",\
-"third_party/stb_image/stb_image_write.cpp",\
-"third_party/glad/gl.c",\
-"third_party/tinyxml2/tinyxml2.cpp",\
-]
+def _vp(*parts):
+    return os.path.join(_vis_root, *parts) if _vis_root else os.path.join(*parts)
+
+def _vtp(*parts):
+    return os.path.join(_vis_tp, *parts) if _vis_tp else os.path.join("third_party", *parts)
+
+path_tracer_sources = [
+    _vp("metal", "tiny_path_tracer.mm") if _platform == "darwin" else _vp("cuda", "tiny_path_tracer.cpp"),
+    _vp("tiny_camera.cpp"),
+    _vp("tiny_obj_shapes.cpp"),
+    _vtp("stb_image", "stb_image.cpp"),
+    _vtp("tinyobjloader", "tiny_obj_loader.cc"),
+] if _vis_root else []
+
+pytinyopengl3_sources = [
+    "python/pytinyopengl3.cc",
+    _vp("opengl", "tiny_gl_instancing_renderer.cpp"),
+    _vp("opengl", "tiny_gl_primitive_renderer.cpp"),
+    _vp("opengl", "tiny_gl_render_to_texture.cpp"),
+    _vp("opengl", "tiny_wayland_opengl_window.cpp"),
+    _vp("opengl", "tiny_load_shader.cpp"),
+    _vp("opengl", "tiny_opengl3_app.cpp"),
+    _vp("opengl", "tiny_path_tracer_gl.cpp"),
+    _vp("opengl", "tiny_path_tracer_panel.cpp"),
+    _vtp("dear_imgui", "imgui.cpp"),
+    _vtp("dear_imgui", "imgui_draw.cpp"),
+    _vtp("dear_imgui", "imgui_tables.cpp"),
+    _vtp("dear_imgui", "imgui_widgets.cpp"),
+    _vtp("dear_imgui", "backends", "imgui_impl_opengl3.cpp"),
+    _vp("opengl", "utils", "tiny_logging.cpp"),
+    _vtp("stb_image", "stb_image_write.cpp"),
+    _vtp("glad", "gl.c"),
+    "third_party/tinyxml2/tinyxml2.cpp",
+] if _vis_root else []
 
 
 
@@ -176,10 +185,11 @@ if _platform == "linux" or _platform == "linux2":
     CXX_FLAGS += '-Wno-unused-variable '
     CXX_FLAGS += '-Wno-unused-but-set-variable '
     pytinyopengl3_libraries += ['dl','pthread']
-    pytinyopengl3_sources += ["src/visualizer/opengl/tiny_x11_opengl_window.cpp",\
-      "src/visualizer/opengl/tiny_egl_opengl_window.cpp",\
-      "third_party/glad/egl.c",\
-      "third_party/glad/glx.c"]
+    if _vis_root:
+        pytinyopengl3_sources += [_vp("opengl", "tiny_x11_opengl_window.cpp"),
+          _vp("opengl", "tiny_egl_opengl_window.cpp"),
+          _vtp("glad", "egl.c"),
+          _vtp("glad", "glx.c")]
 
 
 elif _platform == "win32":
@@ -193,8 +203,9 @@ elif _platform == "win32":
     
     pytinyopengl3_libraries = ['Ws2_32', 'Winmm', 'User32', 'Opengl32', 'kernel32', 'glu32', 'Gdi32', 'Comdlg32']
  
-    pytinyopengl3_sources += ["src/visualizer/opengl/tiny_win32_opengl_window.cpp",\
-    "src/visualizer/opengl/tiny_win32_window.cpp"]
+    if _vis_root:
+        pytinyopengl3_sources += [_vp("opengl", "tiny_win32_opengl_window.cpp"),
+        _vp("opengl", "tiny_win32_window.cpp")]
     
 elif _platform == "darwin":
     print("darwin!")
@@ -204,8 +215,9 @@ elif _platform == "darwin":
     CXX_FLAGS += '-D_DARWIN '
     CXX_FLAGS += '-mmacosx-version-min=10.15 '
     #    CXX_FLAGS += '-framework Cocoa '
-    pytinyopengl3_sources += ["src/visualizer/opengl/tiny_mac_opengl_window.cpp",\
-       "src/visualizer/opengl/tiny_mac_opengl_window_objc.m"]
+    if _vis_root:
+        pytinyopengl3_sources += [_vp("opengl", "tiny_mac_opengl_window.cpp"),
+           _vp("opengl", "tiny_mac_opengl_window_objc.m")]
     
 else:
     print("bsd!")
@@ -342,35 +354,42 @@ if cubin_dir and _platform.startswith("linux"):
     path_tracer_macros.append(("TINY_PT_EMBEDDED_CUBINS", "1"))
     print("TinyPathTracer: %d cubins built in (%s)" % (len(cubins), cubin_dir))
 
-pytinyopengl3_ext = Extension(
-    "pytinyopengl3",
-    sources=pytinyopengl3_sources + path_tracer_sources,
-    depends=header_depends + ["python/tiny_path_tracer_bindings.h"],
-    define_macros=path_tracer_macros,
-    libraries=pytinyopengl3_libraries,
-    extra_compile_args=CXX_FLAGS.split(),
-    include_dirs=pytinyopengl3_include_dirs + [
-        ".", "third_party/pybind11/include", 
-        "third_party/optionalX11",
-        "third_party/glad",
-        "third_party/dear_imgui",
-        "third_party",
-    ])
-# Build only the CUDA extension on compute nodes without graphics headers.
-headless_ext = Extension(
-    "pytinypathtracer",
-    sources=["python/pytinypathtracer.cc",
-             "src/visualizer/cuda/tiny_headless_renderer.cpp"] + path_tracer_sources,
-    depends=header_depends + ["python/tiny_path_tracer_bindings.h"],
-    define_macros=path_tracer_macros,
-    libraries=["dl", "pthread"] if _platform.startswith("linux") else [],
-    extra_compile_args=[flag for flag in CXX_FLAGS.split()
-                        if not any(tag in flag for tag in ("EGL", "GLEW", "GLX", "X11"))],
-    include_dirs=["src", "third_party", "third_party/tinyobjloader", "third_party/pybind11/include"])
-if os.environ.get("TDS_HEADLESS_ONLY") == "1":
-    extensions = [headless_ext]
+if _vis_root:
+    pytinyopengl3_ext = Extension(
+        "pytinyopengl3",
+        sources=pytinyopengl3_sources + path_tracer_sources,
+        depends=header_depends + ["python/tiny_path_tracer_bindings.h"],
+        define_macros=path_tracer_macros,
+        libraries=pytinyopengl3_libraries,
+        extra_compile_args=CXX_FLAGS.split(),
+        include_dirs=pytinyopengl3_include_dirs + [
+            ".", "third_party/pybind11/include",
+            _vis_parent, _vis_root, _vis_tp,
+            _vtp("optionalX11"),
+            _vtp("glad"),
+            _vtp("dear_imgui"),
+            _vtp("dear_imgui", "backends"),
+            _vtp("tinyobjloader"),
+            "third_party",
+        ])
+    # Build only the CUDA extension on compute nodes without graphics headers.
+    headless_ext = Extension(
+        "pytinypathtracer",
+        sources=["python/pytinypathtracer.cc",
+                 _vp("cuda", "tiny_headless_renderer.cpp")] + path_tracer_sources,
+        depends=header_depends + ["python/tiny_path_tracer_bindings.h"],
+        define_macros=path_tracer_macros,
+        libraries=["dl", "pthread"] if _platform.startswith("linux") else [],
+        extra_compile_args=[flag for flag in CXX_FLAGS.split()
+                            if not any(tag in flag for tag in ("EGL", "GLEW", "GLX", "X11"))],
+        include_dirs=["src", _vis_parent, _vis_root, _vis_tp, _vtp("tinyobjloader"),
+                      "third_party", "third_party/pybind11/include"])
+    if os.environ.get("TDS_HEADLESS_ONLY") == "1":
+        extensions = [headless_ext]
+    else:
+        extensions.extend([pytinyopengl3_ext, headless_ext])
 else:
-    extensions.extend([pytinyopengl3_ext, headless_ext])
+    print("TDS_VISUALIZER_DIR not set: skipping pytinyopengl3 and pytinypathtracer (headless TDS only).")
 
 VERSION = '0.9.20'
 install_requires = ['numpy', 'pillow', 'OpenEXR>=3.3']
