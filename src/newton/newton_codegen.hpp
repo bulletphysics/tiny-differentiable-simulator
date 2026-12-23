@@ -64,6 +64,7 @@ inline std::string cuda_source(const Tables& t, int worlds_per_block) {
   def("NU", std::to_string(std::max(t.nu, 1))); def("NUA", std::to_string(t.nu)); def("NL", std::to_string(t.nl));
   def("NC", std::to_string(t.nc)); def("NM", std::to_string(t.nm)); def("MAXD", std::to_string(t.maxd));
   def("MAXDEPTH", std::to_string(t.maxdepth)); def("MAXCON", std::to_string(t.maxcon)); def("WPB", std::to_string(worlds_per_block));
+  def("NBL", "0"); def("NW_BALLS", "0");  // newton_model.hpp builds no ball joints (tds_bake.coop's model.py does)
   def("IMPLICIT", std::to_string(t.implicit)); def("ITERATIONS", std::to_string(t.iterations));
   def("DT", detail::f32(t.dt)); def("TOLERANCE", detail::f32(t.tolerance)); def("IMPRATIO", detail::f32(t.impratio));
   const char* C = "__constant__";
@@ -84,6 +85,7 @@ inline std::string cuda_source(const Tables& t, int worlds_per_block) {
        array("float", D, "T_abias", t.abias) + array("float", D, "T_actrl", t.actrl) + array("float", D, "T_afrc", t.afrc);
   s += array("int", D, "T_lqpos", t.lqpos) + array("int", D, "T_ldof", t.ldof) + array("float", D, "T_lrange", t.lrange) +
        array("float", D, "T_lmargin", t.lmargin) + array("float", D, "T_lsolref", t.lsolref) + array("float", D, "T_lsolimp", t.lsolimp);
+  s += "__device__ const int T_blbody[1] = {};\n__device__ const float T_blrange[1] = {}, T_blmargin[1] = {}, T_blsolref[1] = {}, T_blsolimp[1] = {};\n";
   s += array("int", D, "T_cbody", t.cbody) + array("int", D, "T_ckind", t.ckind) + array("float", D, "T_cpos", t.cpos) +
        array("float", D, "T_crad", t.crad) + array("float", D, "T_caxis", t.caxis) + array("float", D, "T_cinvw", t.cinvw) +
        array("float", D, "T_cfric", t.cfric) + array("float", D, "T_cmargin", t.cmargin) + array("float", D, "T_cgap", t.cgap) +

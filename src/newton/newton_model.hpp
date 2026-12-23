@@ -474,7 +474,7 @@ inline Model build(const Spec& s) {
   // ---- options
   c.timestep = s.opt.timestep;
   c.iterations = s.opt.iterations;
-  c.tolerance = s.opt.tolerance;
+  c.tolerance = std::max(s.opt.tolerance, 1e-6);  // float32 does not resolve less, the iterations would be wasted (as in MuJoCo-Warp)
   c.impratio = s.opt.impratio;
   c.implicit = s.opt.implicitfast;
   for (int k = 0; k < 3; ++k) c.gravity[k] = s.opt.gravity[k];

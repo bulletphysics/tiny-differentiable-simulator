@@ -6,6 +6,8 @@
 
 #include <math.h>
 
+#define NW_BALLS 0  // newton_model.hpp builds no ball joints
+
 namespace tds {
 namespace newton {
 namespace kernel {
@@ -16,8 +18,10 @@ namespace kernel {
 
 #undef CAP_MAXCON
 #undef CAP_MAXD
+#undef CAP_MAXJROW
 #undef CAP_MAXROW
 #undef CAP_NB
+#undef CAP_NBL
 #undef CAP_NL
 #undef CAP_NM
 #undef CAP_NQ
@@ -32,14 +36,17 @@ namespace kernel {
 #undef IMPLICIT
 #undef IMPRATIO
 #undef ITERATIONS
+#undef JNT_BALL
+#undef JNT_FREE
+#undef JNT_SLIDE
 #undef MAXCON
 #undef MAXD
 #undef MAXDEPTH
 #undef MAXIMP
-#undef MAXROW
 #undef MINIMP
 #undef MINVAL
 #undef NB
+#undef NBL
 #undef NC
 #undef NL
 #undef NM
@@ -58,6 +65,11 @@ namespace kernel {
 #undef T_binert
 #undef T_bipos
 #undef T_blast
+#undef T_blbody
+#undef T_blmargin
+#undef T_blrange
+#undef T_blsolimp
+#undef T_blsolref
 #undef T_bmask
 #undef T_bmass
 #undef T_bparent

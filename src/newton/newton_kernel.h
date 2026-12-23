@@ -13,7 +13,8 @@
 // The kernel reads the tables through the same names in both: the macros below map them onto `md` at run time.
 //
 // MuJoCo's definitions throughout (mujoco_warp/_src, MuJoCo's engine_*.c): mj_kinematics, mj_comPos, mj_crb, mj_comVel,
-// mj_rne, position actuators, plane-sphere and plane-capsule contacts and their frames, pyramidal contact rows and limit
+// mj_rne, free, ball, slide and hinge joints, position actuators (a ball joint: one per axis of its rotation vector),
+// joint limits, plane-sphere and plane-capsule contacts and their frames, pyramidal contact rows and limit
 // rows with solref / solimp, the primal Newton solver (mj_solNewton: cost, gradient, Hessian M + J'DJ, termination) and
 // the implicitfast integrator. The line search is exact (the cost along the search direction is a convex piecewise
 // quadratic): it finds the minimizer MuJoCo's iterative search approximates.
@@ -66,6 +67,7 @@ struct nw_model {};  // everything is in the preamble's constants
 #define CAP_NQ NQ
 #define CAP_NU NU
 #define CAP_NL NL
+#define CAP_NBL NBL
 #define CAP_NM NM
 #define CAP_MAXD MAXD
 #define CAP_MAXCON MAXCON
@@ -77,18 +79,20 @@ struct nw_model {};  // everything is in the preamble's constants
 #define NW_CAP_NM 1023
 #define NW_CAP_MAXD 32
 #define NW_CAP_MAXCON 64
+#define NW_CAP_NBL 21
 #endif
 #define CAP_NB NW_CAP_NB
 #define CAP_NV NW_CAP_NV
 #define CAP_NQ (NW_CAP_NV + 1)
 #define CAP_NU NW_CAP_NU
 #define CAP_NL NW_CAP_NV
+#define CAP_NBL NW_CAP_NBL
 #define CAP_NM NW_CAP_NM
 #define CAP_MAXD NW_CAP_MAXD
 #define CAP_MAXCON NW_CAP_MAXCON
 // The tables of newton_model.hpp (NewtonModel::view), by the names of the generated preamble.
 struct nw_model {
-  int nb, nv, nq, nu, nl, nc, nm, maxd, maxdepth, maxcon, implicit, iterations;
+  int nb, nv, nq, nu, nl, nbl, nc, nm, maxd, maxdepth, maxcon, implicit, iterations;
   float dt, tolerance, impratio;
   // tree-sparse matrices: row k of the lower triangle at madr[k], dof depth, factor pairs, columns, mat-vec lists
   const int *madr, *ddepth, *fpadr, *mcadr, *fp, *cl, *mv, *mvadr, *mrow, *mcol;
@@ -99,9 +103,9 @@ struct nw_model {
   // dofs
   const int *dbody, *dchain, *dact;
   const float *darm, *ddamp, *dinvw;
-  // actuators on joints, limits
-  const int *aqpos, *lqpos, *ldof;
-  const float *again, *agear, *abias, *actrl, *afrc, *lrange, *lmargin, *lsolref, *lsolimp;
+  // actuators on joints, limits (of hinges and slides, then of ball joints: BL_*)
+  const int *aqpos, *lqpos, *ldof, *blbody;
+  const float *again, *agear, *abias, *actrl, *afrc, *lrange, *lmargin, *lsolref, *lsolimp, *blrange, *blmargin, *blsolref, *blsolimp;
   // contact candidates (spheres and capsule ends) against the plane
   const int *cbody, *ckind;
   const float *cpos, *crad, *caxis, *cinvw, *cfric, *cmargin, *cgap, *csolref, *csolimp;
@@ -112,6 +116,7 @@ struct nw_model {
 #define NQ (md.nq)
 #define NUA (md.nu)
 #define NL (md.nl)
+#define NBL (md.nbl)
 #define NC (md.nc)
 #define NM (md.nm)
 #define MAXD (md.maxd)
@@ -166,6 +171,11 @@ struct nw_model {
 #define T_lmargin (md.lmargin)
 #define T_lsolref (md.lsolref)
 #define T_lsolimp (md.lsolimp)
+#define T_blbody (md.blbody)
+#define T_blrange (md.blrange)
+#define T_blmargin (md.blmargin)
+#define T_blsolref (md.blsolref)
+#define T_blsolimp (md.blsolimp)
 #define T_cbody (md.cbody)
 #define T_ckind (md.ckind)
 #define T_cpos (md.cpos)
@@ -181,15 +191,25 @@ struct nw_model {
 #define T_grav (md.grav)
 #endif
 #define NW_MDP const nw_model& md
+// joint types, as MuJoCo's mjtJoint
+#define JNT_FREE 0
+#define JNT_BALL 1
+#define JNT_SLIDE 2
+#ifndef NW_BALLS
+#define NW_BALLS 1  // 0 (the preamble of a model without ball joints): their code is left out
+#endif
 
-#define MAXROW (4 * MAXCON + NL)
-#define CAP_MAXROW (4 * CAP_MAXCON + CAP_NL)
+#define CAP_MAXJROW (4 * CAP_MAXCON + CAP_NBL)
+#define CAP_MAXROW (CAP_MAXJROW + CAP_NL)
 #define MINVAL 1e-15f
 #define MINIMP 0.0001f
 #define MAXIMP 0.9999f
 
 // A world's working set (shared memory on CUDA). The smooth phase (kinematics to bias forces) and the constraint phase
 // (rows, Newton, the implicit step) share one union: composite inertias and body velocities die before the first row.
+#ifndef NW_FORCES
+#define NW_FORCES 0  // 1: coop_step takes forces on the dofs from outside (MuJoCo's qfrc_applied)
+#endif
 struct nw_ws {
   float qpos[CAP_NQ], qvel[CAP_NV], ctrl[CAP_NU];
   float xpos[CAP_NB][3], xmat[CAP_NB][9];
@@ -197,14 +217,17 @@ struct nw_ws {
   int nlim;
   float cdof[CAP_NV][6];
   float M[CAP_NM];
+#if NW_FORCES
+  float force[CAP_NV];
+#endif
   float qfs[CAP_NV], qacc[CAP_NV], Ma[CAP_NV], grad[CAP_NV], srch[CAP_NV], Ms[CAP_NV], kvd[CAP_NV], x[CAP_NV + 1];
   union {
     struct { float xquat[CAP_NB][4], crb[CAP_NB][10], cvel[CAP_NB][6], cacc[CAP_NB][6]; } s;
     struct {
       float L[CAP_NM + 1];  // L[NM]: scratch of factor and solve
-      float J[4 * CAP_MAXCON][CAP_MAXD];  // contact rows along the chain of their body
-      float aref[CAP_MAXROW], Dr[CAP_MAXROW], jar[CAP_MAXROW], jv[CAP_MAXROW], lsgn[CAP_NL > 0 ? CAP_NL : 1];  // lsgn: limit rows come first
-      int rbody[CAP_MAXROW];  // the body of a contact row; -1 - dof for a limit row
+      float J[CAP_MAXJROW][CAP_MAXD];  // ball limits' and contacts' rows, along the chain of their body
+      float aref[CAP_MAXROW], Dr[CAP_MAXROW], jar[CAP_MAXROW], jv[CAP_MAXROW], lsgn[CAP_NL > 0 ? CAP_NL : 1];  // lsgn: the limits of hinges and slides come first
+      int rbody[CAP_MAXROW];  // the body whose chain a row acts on; -1 - dof for the limit of a hinge or slide
       unsigned char act[CAP_MAXROW];
       float cpos[CAP_MAXCON][3], cfrm[CAP_MAXCON][9], cdist[CAP_MAXCON];
       int ccand[CAP_MAXCON];
@@ -224,6 +247,21 @@ NW_FN void nw_qnorm(float* q) {
   float n = sqrtf(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
   if (n < MINVAL) { q[0] = 1.f; q[1] = q[2] = q[3] = 0.f; }
   else { float s = 1.f / n; q[0] *= s; q[1] *= s; q[2] *= s; q[3] *= s; }
+}
+NW_FN void nw_qlog(const float* q, float* r) {  // the rotation vector, of an angle in [-pi, pi] (mju_quat2Vel)
+  const float n = sqrtf(q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+  const float s = n > 1e-9f ? 2.f * atan2f(q[0] < 0.f ? -n : n, fabsf(q[0])) / n : 2.f;
+  r[0] = s * q[1]; r[1] = s * q[2]; r[2] = s * q[3];
+}
+NW_FN void nw_qstep(float* q, const float* v, float h) {  // q = q exp(h v), v in the body's frame (mju_quatIntegrate)
+  const float n = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+  if (n > MINVAL) {
+    float s, cs;
+    NW_SINCOS(0.5f * n * h, &s, &cs);
+    const float qr[4] = {cs, v[0] / n * s, v[1] / n * s, v[2] / n * s};
+    nw_qmul(q, qr, q);
+  }
+  nw_qnorm(q);
 }
 NW_FN void nw_q2m(const float* q, float* m) {
   float q00 = q[0] * q[0], q01 = q[0] * q[1], q02 = q[0] * q[2], q03 = q[0] * q[3];
@@ -531,7 +569,7 @@ NW_FN_CALL void nw_smooth(NW_MDP, nw_ws& w, int lane, float* acc) {
       if (T_bdepth[b] != lev) continue;
       const int qa = T_bqadr[b];
       float pos[3], quat[4], m[9];
-      if (T_jtype[b] == 0) {
+      if (T_jtype[b] == JNT_FREE) {
         pos[0] = w.qpos[qa]; pos[1] = w.qpos[qa + 1]; pos[2] = w.qpos[qa + 2];
         quat[0] = w.qpos[qa + 3]; quat[1] = w.qpos[qa + 4]; quat[2] = w.qpos[qa + 5]; quat[3] = w.qpos[qa + 6];
         nw_qnorm(quat);
@@ -545,16 +583,20 @@ NW_FN_CALL void nw_smooth(NW_MDP, nw_ws& w, int lane, float* acc) {
         nw_qmul(pq, T_bquat + 4 * b, quat);
         const float* ja = T_jaxis + 3 * b;
         const float* jp = T_jpos + 3 * b;
-        const float angle = w.qpos[qa];
-        if (T_jtype[b] == 3) {  // hinge: rotate about the anchor
+        if (T_jtype[b] != JNT_SLIDE) {  // hinge or ball: rotate about the anchor
           float m0[9], anc[3];
           nw_q2m(quat, m0);
           nw_mv3(m0, jp, anc);
           anc[0] += pos[0]; anc[1] += pos[1]; anc[2] += pos[2];
-          float s, cs;
-          NW_SINCOS(0.5f * angle, &s, &cs);
-          float qj[4] = {cs, ja[0] * s, ja[1] * s, ja[2] * s};
-          if (angle == 0.f) { qj[0] = 1.f; qj[1] = qj[2] = qj[3] = 0.f; }
+          float qj[4];
+          if (NW_BALLS && T_jtype[b] == JNT_BALL) {
+            for (int k = 0; k < 4; ++k) qj[k] = w.qpos[qa + k];
+            nw_qnorm(qj);
+          } else {
+            float s;
+            NW_SINCOS(0.5f * w.qpos[qa], &s, &qj[0]);
+            for (int k = 0; k < 3; ++k) qj[1 + k] = ja[k] * s;
+          }
           nw_qmul(quat, qj, quat);
           nw_q2m(quat, m0);
           float off[3];
@@ -564,7 +606,7 @@ NW_FN_CALL void nw_smooth(NW_MDP, nw_ws& w, int lane, float* acc) {
           float m0[9], ax[3];
           nw_q2m(quat, m0);
           nw_mv3(m0, ja, ax);
-          pos[0] += ax[0] * angle; pos[1] += ax[1] * angle; pos[2] += ax[2] * angle;
+          for (int k = 0; k < 3; ++k) pos[k] += ax[k] * w.qpos[qa];
         }
         nw_qnorm(quat);
       }
@@ -610,14 +652,15 @@ NW_FN_CALL void nw_smooth(NW_MDP, nw_ws& w, int lane, float* acc) {
     const int b = T_dbody[k];
     float* cd = w.cdof[k];
     float ax[3], off[3];
-    if (T_jtype[b] == 0) {
+    if (T_jtype[b] == JNT_FREE) {
       const int j = k - T_bdadr[b];
       if (j < 3) { cd[0] = cd[1] = cd[2] = 0.f; cd[3] = j == 0; cd[4] = j == 1; cd[5] = j == 2; continue; }
       ax[0] = w.xmat[b][j - 3]; ax[1] = w.xmat[b][j]; ax[2] = w.xmat[b][j + 3];
       off[0] = w.com[0] - w.xpos[b][0]; off[1] = w.com[1] - w.xpos[b][1]; off[2] = w.com[2] - w.xpos[b][2];
     } else {
-      nw_mv3(w.xmat[b], T_jaxis + 3 * b, ax);
-      if (T_jtype[b] == 2) { cd[0] = cd[1] = cd[2] = 0.f; cd[3] = ax[0]; cd[4] = ax[1]; cd[5] = ax[2]; continue; }
+      if (NW_BALLS && T_jtype[b] == JNT_BALL) { const int j = k - T_bdadr[b]; ax[0] = w.xmat[b][j]; ax[1] = w.xmat[b][j + 3]; ax[2] = w.xmat[b][j + 6]; }
+      else nw_mv3(w.xmat[b], T_jaxis + 3 * b, ax);
+      if (T_jtype[b] == JNT_SLIDE) { cd[0] = cd[1] = cd[2] = 0.f; cd[3] = ax[0]; cd[4] = ax[1]; cd[5] = ax[2]; continue; }
       float anc[3];
       nw_mv3(w.xmat[b], T_jpos + 3 * b, anc);
       off[0] = w.com[0] - (w.xpos[b][0] + anc[0]); off[1] = w.com[1] - (w.xpos[b][1] + anc[1]); off[2] = w.com[2] - (w.xpos[b][2] + anc[2]);
@@ -636,14 +679,12 @@ NW_FN_CALL void nw_smooth(NW_MDP, nw_ws& w, int lane, float* acc) {
       float cv[6], ca[6], cdd[6];
       if (p >= 0) for (int k = 0; k < 6; ++k) { cv[k] = S.cvel[p][k]; ca[k] = S.cacc[p][k]; }
       else { for (int k = 0; k < 6; ++k) cv[k] = 0.f; ca[0] = ca[1] = ca[2] = 0.f; ca[3] = -T_grav[0]; ca[4] = -T_grav[1]; ca[5] = -T_grav[2]; }
-      if (T_jtype[b] == 0) {  // translations: no derivative; rotations: from the velocity after the translations
-        for (int j = 0; j < 3; ++j) for (int k = 0; k < 6; ++k) cv[k] += w.cdof[da + j][k] * w.qvel[da + j];
-        for (int j = 3; j < 6; ++j) { nw_cross_motion(cv, w.cdof[da + j], cdd); for (int k = 0; k < 6; ++k) ca[k] += cdd[k] * w.qvel[da + j]; }
-        for (int j = 3; j < 6; ++j) for (int k = 0; k < 6; ++k) cv[k] += w.cdof[da + j][k] * w.qvel[da + j];
-      } else {
-        nw_cross_motion(cv, w.cdof[da], cdd);
-        for (int k = 0; k < 6; ++k) { ca[k] += cdd[k] * w.qvel[da]; cv[k] += w.cdof[da][k] * w.qvel[da]; }
-      }
+      // a free joint's translations have no derivative; the derivatives of a joint's rotations use the velocity before them
+      int d0 = da;
+      if (T_jtype[b] == JNT_FREE) for (; d0 < da + 3; ++d0) for (int k = 0; k < 6; ++k) cv[k] += w.cdof[d0][k] * w.qvel[d0];
+      const int d1 = T_blast[b] + 1;
+      for (int d = d0; d < d1; ++d) { nw_cross_motion(cv, w.cdof[d], cdd); for (int k = 0; k < 6; ++k) ca[k] += cdd[k] * w.qvel[d]; }
+      for (int d = d0; d < d1; ++d) for (int k = 0; k < 6; ++k) cv[k] += w.cdof[d][k] * w.qvel[d];
       for (int k = 0; k < 6; ++k) { S.cvel[b][k] = cv[k]; S.cacc[b][k] = ca[k]; }
     }
     NW_SYNC();
@@ -678,11 +719,25 @@ NW_FN_CALL void nw_smooth(NW_MDP, nw_ws& w, int lane, float* acc) {
     for (int t = 0; t <= d; ++t) w.M[a0 + t] = nw_dot6(w.cdof[T_mcol[a0 + t]], F);
     w.M[a0] += T_darm[k];
     float qf = -nw_dot6(w.cdof[k], S.cacc[T_dbody[k]]) - T_ddamp[k] * w.qvel[k], kd = T_ddamp[k];
+#if NW_FORCES
+    qf += w.force[k];
+#endif
     const int a = T_dact[k];
     if (a >= 0) {
       float ctrl = fminf(fmaxf(w.ctrl[a], T_actrl[2 * a]), T_actrl[2 * a + 1]);
       const float g = T_agear[a];
-      float f = T_again[a] * ctrl + T_abias[3 * a] + T_abias[3 * a + 1] * g * w.qpos[T_aqpos[a]] + T_abias[3 * a + 2] * g * w.qvel[k];
+      const int b = T_dbody[k];
+      float q;  // the joint's position; of a ball joint, its rotation vector's component along the dof
+      if (NW_BALLS && T_jtype[b] == JNT_BALL) {
+        float r[3];
+        nw_qlog(w.qpos + T_aqpos[a], r);
+        q = r[k - T_bdadr[b]];
+        const float turn = 6.28318531f * fabsf(g);
+        if (T_again[a] == -T_abias[3 * a + 1]) ctrl -= turn * rintf((ctrl - g * q) / turn);  // a position actuator turns the short way
+      } else {
+        q = w.qpos[T_aqpos[a]];
+      }
+      float f = T_again[a] * ctrl + T_abias[3 * a] + T_abias[3 * a + 1] * g * q + T_abias[3 * a + 2] * g * w.qvel[k];
       const float lo = T_afrc[2 * a], hi = T_afrc[2 * a + 1];
       f = fminf(fmaxf(f, lo), hi);
       qf += g * f;
@@ -733,7 +788,36 @@ NW_FN_CALL void nw_step(NW_MDP, nw_ws& w, int lane, float mu_w, float* acc) {
     }
     nrow += NW_POPC(act);
   }
-  if (lane == 0) w.nlim = nrow;
+  const int nlim = nrow;
+  if (lane == 0) w.nlim = nlim;
+  // ball joints turned further than their limit: a row -axis on the joint's 3 dofs, the last of its body's chain
+  for (int l0 = 0; l0 < NBL; l0 += NW_LANES) {
+    const int l = l0 + lane;
+    float r[3] = {0.f, 0.f, 0.f}, angle = 0.f, pos = 1.f;
+    if (l < NBL) {
+      float q[4];
+      for (int k = 0; k < 4; ++k) q[k] = w.qpos[T_bqadr[T_blbody[l]] + k];
+      nw_qnorm(q);
+      nw_qlog(q, r);
+      angle = sqrtf(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
+      pos = T_blrange[l] - angle - T_blmargin[l];
+    }
+    const bool hit = pos < 0.f && angle > 0.f;
+    const unsigned act = NW_BALLOT(hit);
+    if (hit) {
+      const int row = nrow + NW_POPC(act & ((1u << lane) - 1u)), b = T_blbody[l], d = T_bdadr[b], first = C_ddepth[d];
+      float* J = C.J[row - nlim];
+      for (int t = 0; t < first; ++t) J[t] = 0.f;
+      float v = 0.f;
+      for (int k = 0; k < 3; ++k) { J[first + k] = -r[k] / angle; v += J[first + k] * w.qvel[d + k]; }
+      C.rbody[row] = b;
+      float k, bb, imp;
+      nw_kbimp(md, T_blsolref + 2 * l, T_blsolimp + 5 * l, pos, &k, &bb, &imp);
+      C.Dr[row] = 1.f / fmaxf(T_dinvw[d] * (1.f - imp) / imp, MINVAL);
+      C.aref[row] = -k * imp * pos - bb * v;
+    }
+    nrow += NW_POPC(act);
+  }
   int ncon = 0;
   const float* n = T_plane;
   for (int c0 = 0; c0 < NC; c0 += NW_LANES) {
@@ -761,7 +845,7 @@ NW_FN_CALL void nw_step(NW_MDP, nw_ws& w, int lane, float mu_w, float* acc) {
           const float dn = ax[0] * n[0] + ax[1] * n[1] + ax[2] * n[2];
           t1[0] = ax[0] - n[0] * dn; t1[1] = ax[1] - n[1] * dn; t1[2] = ax[2] - n[2] * dn;
           const float nn = sqrtf(t1[0] * t1[0] + t1[1] * t1[1] + t1[2] * t1[2]);
-          if (nn < 0.5f) {
+          if (nn < 1e-6f) {  // it stands: any frame
             const bool y = -0.5f < n[1] && n[1] < 0.5f;
             t1[0] = 0.f; t1[1] = y ? 1.f : 0.f; t1[2] = y ? 0.f : 1.f;
           } else { t1[0] /= nn; t1[1] /= nn; t1[2] /= nn; }
@@ -784,7 +868,7 @@ NW_FN_CALL void nw_step(NW_MDP, nw_ws& w, int lane, float mu_w, float* acc) {
   NW_SYNC();
   // contact Jacobians along the body's dof chain: rows n + mu t1, n - mu t1, n + mu t2, n - mu t2
   {
-    const int nlim = nrow;
+    const int row0 = nrow, jrow0 = nrow - nlim;  // of the contacts, among all rows and in J
     int tot = 0;
     for (int c = 0; c < ncon; ++c) tot += C_ddepth[T_blast[T_cbody[C.ccand[c]]]] + 1;
     int c = 0, base = 0;
@@ -804,16 +888,16 @@ NW_FN_CALL void nw_step(NW_MDP, nw_ws& w, int lane, float mu_w, float* acc) {
       const float jn = fr[0] * jp[0] + fr[1] * jp[1] + fr[2] * jp[2];
       const float j1 = fr[3] * jp[0] + fr[4] * jp[1] + fr[5] * jp[2];
       const float j2 = fr[6] * jp[0] + fr[7] * jp[1] + fr[8] * jp[2];
-      const int r = 4 * c;
+      const int r = jrow0 + 4 * c;
       C.J[r][t] = jn + mu * j1; C.J[r + 1][t] = jn - mu * j1; C.J[r + 2][t] = jn + mu * j2; C.J[r + 3][t] = jn - mu * j2;
     }
     for (int c2 = lane; c2 < ncon; c2 += NW_LANES) {
-      const int r = nlim + 4 * c2;
+      const int r = row0 + 4 * c2;
       C.rbody[r] = C.rbody[r + 1] = C.rbody[r + 2] = C.rbody[r + 3] = T_cbody[C.ccand[c2]];
     }
     NW_SYNC();
-    for (int r = nlim + lane; r < nlim + 4 * ncon; r += NW_LANES) {
-      const int c2 = (r - nlim) >> 2, ci = C.ccand[c2];
+    for (int r = row0 + lane; r < row0 + 4 * ncon; r += NW_LANES) {
+      const int c2 = (r - row0) >> 2, ci = C.ccand[c2];
       const float mu = mu_w >= 0.f ? mu_w : T_cfric[ci];
       const float pos = C.cdist[c2] - (T_cmargin[ci] - T_cgap[ci]);
       float k, bb, imp;
@@ -886,6 +970,7 @@ NW_FN_CALL void nw_step(NW_MDP, nw_ws& w, int lane, float mu_w, float* acc) {
     NW_SYNC();
     const float old = cost;
     changed = nw_update(md, w, nrow, lane, &cost);
+    if (!changed) break;  // no row switched on or off: the cost is quadratic along this step, so it ended in the minimum
     float gn = 0.f;
     for (int k = lane; k < NV; k += NW_LANES) gn += w.grad[k] * w.grad[k];
     gn = sqrtf(nw_wsum(gn));
@@ -905,21 +990,11 @@ NW_FN_CALL void nw_step(NW_MDP, nw_ws& w, int lane, float mu_w, float* acc) {
   NW_SYNC();
   for (int b = lane; b < NB; b += NW_LANES) {
     const int qa = T_bqadr[b], da = T_bdadr[b];
-    if (T_jtype[b] == 0) {
+    if (T_jtype[b] == JNT_FREE) {
       w.qpos[qa] += DT * w.qvel[da]; w.qpos[qa + 1] += DT * w.qvel[da + 1]; w.qpos[qa + 2] += DT * w.qvel[da + 2];
-      float v[3] = {w.qvel[da + 3], w.qvel[da + 4], w.qvel[da + 5]};
-      const float nv = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
-      float* q = w.qpos + qa + 3;
-      if (nv > MINVAL) {
-        const float angle = nv * DT;
-        float s, cs;
-        NW_SINCOS(0.5f * angle, &s, &cs);
-        const float qr[4] = {cs, v[0] / nv * s, v[1] / nv * s, v[2] / nv * s};
-        float qn[4];
-        nw_qmul(q, qr, qn);
-        q[0] = qn[0]; q[1] = qn[1]; q[2] = qn[2]; q[3] = qn[3];
-      }
-      nw_qnorm(q);
+      nw_qstep(w.qpos + qa + 3, w.qvel + da + 3, DT);
+    } else if (NW_BALLS && T_jtype[b] == JNT_BALL) {
+      nw_qstep(w.qpos + qa, w.qvel + da, DT);
     } else {
       w.qpos[qa] += DT * w.qvel[da];
     }
@@ -930,9 +1005,13 @@ NW_FN_CALL void nw_step(NW_MDP, nw_ws& w, int lane, float mu_w, float* acc) {
 
 // ------------------------------------------------------------------------------------------------ batch layout
 // qpos (NQ, n), qvel (NV, n), qacc_warmstart (NV, n), ctrl (NU, n): rows of stride `stride` (structure of arrays, the
-// layout of the CUDA kernel); fric (n) or null; stats (16, n) or null: per world sums over the substeps (see nw_step).
+// layout of the CUDA kernel); fric (n) or null; stats (16, n) or null: per world sums over the substeps (see nw_step);
+// force (NV, n) or null: forces on the dofs from outside (read if NW_FORCES).
 NW_FN_CALL void nw_load(NW_MDP, nw_ws& w, int lane, int world, int stride, const float* qpos_in, const float* qvel_in,
-                        const float* ws_in, const float* ctrl_in) {
+                        const float* ws_in, const float* ctrl_in, const float* force = nullptr) {
+#if NW_FORCES
+  for (int k = lane; k < NV; k += NW_LANES) w.force[k] = force ? force[(long long)k * stride + world] : 0.f;
+#endif
   for (int k = lane; k < NQ; k += NW_LANES) w.qpos[k] = qpos_in[(long long)k * stride + world];
   for (int k = lane; k < NV; k += NW_LANES) { w.qvel[k] = qvel_in[(long long)k * stride + world]; w.srch[k] = ws_in ? ws_in[(long long)k * stride + world] : 0.f; }
   for (int k = lane; k < NUA; k += NW_LANES) w.ctrl[k] = ctrl_in[(long long)k * stride + world];
@@ -943,23 +1022,40 @@ NW_FN_CALL void nw_store(NW_MDP, const nw_ws& w, int lane, int world, int stride
   for (int k = lane; k < NV; k += NW_LANES) { qvel_out[(long long)k * stride + world] = w.qvel[k]; if (ws_out) ws_out[(long long)k * stride + world] = w.srch[k]; }
 }
 
-#if defined(NW_CUDA) && defined(NW_STATIC_MODEL)
-// One launch: `substeps` steps of n worlds, WPB worlds (warps) per block.
+#ifdef NW_STATIC_MODEL
+// `substeps` steps of n worlds: a launch with WPB worlds (warps) per block, or a loop on the CPU.
+#ifdef NW_CUDA
 extern "C" __global__ void __launch_bounds__(32 * WPB) coop_step(int n, int stride, const float* __restrict__ qpos_in,
     const float* __restrict__ qvel_in, const float* __restrict__ ws_in, const float* __restrict__ ctrl_in, const float* __restrict__ fric_in,
-    float* __restrict__ qpos_out, float* __restrict__ qvel_out, float* __restrict__ ws_out, int substeps, float* __restrict__ stats) {
+    float* __restrict__ qpos_out, float* __restrict__ qvel_out, float* __restrict__ ws_out, int substeps, float* __restrict__ stats,
+    const float* __restrict__ force) {
   __shared__ nw_ws sw[WPB];
   const int lane = threadIdx.x & 31, wi = threadIdx.x >> 5, world = blockIdx.x * WPB + wi;
   if (world >= n) return;
   const nw_model md{};
   nw_ws& w = sw[wi];
-  nw_load(md, w, lane, world, stride, qpos_in, qvel_in, ws_in, ctrl_in);
+  nw_load(md, w, lane, world, stride, qpos_in, qvel_in, ws_in, ctrl_in, force);
   const float mu = fric_in ? fric_in[world] : -1.f;
   float acc[16] = {};
   for (int s = 0; s < substeps; ++s) nw_step(md, w, lane, mu, stats != nullptr ? acc : nullptr);
   if (stats != nullptr && lane == 0) for (int i = 0; i < 16; ++i) stats[(size_t)i * stride + world] = acc[i];
   nw_store(md, w, lane, world, stride, qpos_out, qvel_out, ws_out);
 }
+#else
+extern "C" void coop_step(int n, int stride, const float* qpos_in, const float* qvel_in, const float* ws_in, const float* ctrl_in,
+                          const float* fric_in, float* qpos_out, float* qvel_out, float* ws_out, int substeps, float* stats, const float* force) {
+#pragma omp parallel for schedule(static) if (n > 1)
+  for (int world = 0; world < n; ++world) {
+    const nw_model md{};
+    nw_ws w;
+    nw_load(md, w, 0, world, stride, qpos_in, qvel_in, ws_in, ctrl_in, force);
+    float acc[16] = {};
+    for (int s = 0; s < substeps; ++s) nw_step(md, w, 0, fric_in ? fric_in[world] : -1.f, stats ? acc : nullptr);
+    if (stats) for (int i = 0; i < 16; ++i) stats[(size_t)i * stride + world] = acc[i];
+    nw_store(md, w, 0, world, stride, qpos_out, qvel_out, ws_out);
+  }
+}
 #endif
+#endif  // NW_STATIC_MODEL
 
 #endif  // NW_NEWTON_KERNEL_H

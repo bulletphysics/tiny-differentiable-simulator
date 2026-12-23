@@ -55,8 +55,8 @@ class CudaEngine {
   void step(int n, CUdeviceptr qpos, CUdeviceptr qvel, CUdeviceptr ws, CUdeviceptr ctrl, CUdeviceptr fric, int substeps,
             int stride = 0, CUstream stream = nullptr) const {
     if (stride <= 0) stride = n;
-    CUdeviceptr stats = 0;
-    void* args[] = {&n, &stride, &qpos, &qvel, &ws, &ctrl, &fric, &qpos, &qvel, &ws, &substeps, &stats};
+    CUdeviceptr stats = 0, force = 0;
+    void* args[] = {&n, &stride, &qpos, &qvel, &ws, &ctrl, &fric, &qpos, &qvel, &ws, &substeps, &stats, &force};
     const unsigned grid = unsigned((n + wpb_ - 1) / wpb_);
     driver_.make_current();
     driver_.check(driver_.cuLaunchKernel(func_, grid, 1, 1, 32 * wpb_, 1, 1, 0, stream, args, nullptr), "cuLaunchKernel(coop_step)");
