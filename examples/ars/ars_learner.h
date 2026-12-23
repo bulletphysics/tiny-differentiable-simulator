@@ -5,7 +5,16 @@
 
 #include "ars_vectorized_worker.h"
 #include "ars_config.h"
+#if !defined(B3_NO_PROFILE)
+#ifdef __has_include
+#if __has_include("visualizer/opengl/utils/tiny_logging.h")
 #include "visualizer/opengl/utils/tiny_logging.h"
+#endif
+#endif
+#endif
+#ifndef B3_PROFILE
+#define B3_PROFILE(name)
+#endif
 
 template <typename ARSVecEnvironment>
 struct ARSLearner 

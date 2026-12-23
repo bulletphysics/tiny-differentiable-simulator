@@ -41,6 +41,9 @@ endif(COMMAND cmake_policy)
 SET(MSVC_INCREMENTAL_DEFAULT ON)
 
 PROJECT(DIFF_PHYSICS)
+IF(APPLE)
+  enable_language(OBJC OBJCXX)
+ENDIF()
 
 IF(CMAKE_SYSTEM_NAME MATCHES "Linux")
     link_libraries(stdc++fs)
@@ -380,7 +383,13 @@ set(CXXOPTS_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
 #add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/third_party/cxxopts)
 #add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/third_party/fmt)
 
-subdirs(${CMAKE_CURRENT_LIST_DIR}/src/visualizer/opengl)
+set(TDS_VISUALIZER_DIR "" CACHE PATH
+    "Optional path to Bullet 4's examples/visualizer (enables opengl_window, TinyPathTracer, pytinyopengl3, pytinypathtracer)")
+if(TDS_VISUALIZER_DIR AND EXISTS "${TDS_VISUALIZER_DIR}/CMakeLists.txt")
+  add_subdirectory("${TDS_VISUALIZER_DIR}" bullet4_visualizer)
+else()
+  message(STATUS "Building headless TDS without OpenGL/PathTracer visualizer (set -DTDS_VISUALIZER_DIR=/path/to/bullet4/examples/visualizer to enable).")
+endif()
 subdirs(${CMAKE_CURRENT_LIST_DIR}/src/visualizer/pybullet)
 
 OPTION(USE_TINY_RENDERER "Use TinyRenderer" OFF)
@@ -388,7 +397,6 @@ OPTION(USE_TINY_RENDERER "Use TinyRenderer" OFF)
 SUBDIRS(${CMAKE_CURRENT_LIST_DIR}/third_party/cpp_base64)
 #SUBDIRS(${CMAKE_CURRENT_LIST_DIR}/third_party/cloud_seed)
 #SUBDIRS(${CMAKE_CURRENT_LIST_DIR}/third_party/tiny_audio)
-SUBDIRS(${CMAKE_CURRENT_LIST_DIR}/third_party/dear_imgui)
 SUBDIRS(${CMAKE_CURRENT_LIST_DIR}/third_party/crossguid)
 SUBDIRS(${CMAKE_CURRENT_LIST_DIR}/third_party/zeromq)
 #SUBDIRS(third_party/nlohmann)
@@ -408,6 +416,10 @@ if(USE_CPPAD)
 endif(USE_CPPAD)
 
 
+# batched CPU and CUDA kernels generated with CppADCodeGen
+include(${CMAKE_CURRENT_LIST_DIR}/cmake/TdsKernels.cmake)
+
+
 OPTION(USE_TESTING "Run unit tests" ON)
 IF(USE_TESTING)
     ENABLE_TESTING()
@@ -416,13 +428,6 @@ IF(USE_TESTING)
     SUBDIRS(${CMAKE_CURRENT_LIST_DIR}/test)
 ENDIF()
 SUBDIRS(${CMAKE_CURRENT_LIST_DIR}/examples)
-
-OPTION(BUILD_PYTHON_PLUGIN "Set when you want to build pydiffphys (Python bindings for tiny-differentiable-simulator)" ON)
-IF(BUILD_PYTHON_PLUGIN)
-  if (Eigen3_FOUND)
-  SUBDIRS(${CMAKE_CURRENT_LIST_DIR}/python)
-  endif()
-ENDIF()
 
 OPTION(USE_OSQP "Use OSQP solver" OFF)
 IF(USE_OSQP)
